@@ -42,6 +42,19 @@ class MultiMapping(Mapping[str, _V_co]):
     def getone(self, key: str, default: _T = ...) -> _V_co | _T:
         """Return first value for key."""
 
+    def _identity(self, key: str) -> str:
+        """Return the key used to group equal keys in ``to_dict()``."""
+        return key
+
+    def _to_dict_key(self, key: str) -> str:
+        """Return the key that groups *key* in ``to_dict()``.
+
+        Case-insensitive mappings override this to return a normalised
+        spelling. The result still uses the first spelling seen for each
+        group.
+        """
+        return self._identity(key)
+
     def to_dict(self) -> dict[str, list[_V_co]]:
         """Return a dict with lists of all values for each key.
 
@@ -49,16 +62,26 @@ class MultiMapping(Mapping[str, _V_co]):
         requiring a new method would stop every existing subclass outside
         this project from being instantiated. Subclasses whose keys compare
         equal under a normalisation the iteration does not apply, such as
-        case-insensitive mappings, must override this; the default would
-        emit one entry per spelling.
+        case-insensitive mappings, override ``_to_dict_key()``; the default
+        would otherwise emit one entry per spelling.
         """
         result: dict[str, list[_V_co]] = {}
+        seen: set[str] = set()
+        size = len(self)
         for key in self:
-            # Iteration yields a duplicated key once per occurrence, so the
-            # membership test is what keeps getall() from being applied twice.
-            if key not in result:
+            group = self._to_dict_key(key)
+            # Iteration may yield a duplicated key once per occurrence, so
+            # the membership test is what keeps getall() from being applied
+            # twice.
+            if group not in seen:
+                seen.add(group)
                 # getall() already returns a fresh list.
                 result[key] = self.getall(key)
+        if len(self) != size:
+            # A len() check is all the public API can offer here. Unlike the
+            # built-in implementation, the default cannot see the mapping's
+            # version, so a same-size replacement goes unnoticed.
+            raise RuntimeError("Dictionary changed during iteration")
         return result
 
 

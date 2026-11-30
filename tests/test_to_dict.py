@@ -127,6 +127,23 @@ def test_to_dict_proxy_mutation_isolation(
     assert proxy.getall("a") == ["1"]
 
 
+def test_to_dict_proxy_uses_builtin_single_scan(
+    any_multidict_class: type[MultiDict[str]] | type[CIMultiDict[str]],
+    any_multidict_proxy_class: type[MultiDictProxy[str]] | type[CIMultiDictProxy[str]],
+) -> None:
+    """A proxy always converts the target with the built-in implementation."""
+
+    class OverridingDict(any_multidict_class):
+        def to_dict(self) -> dict[str, list[str]]:
+            return {"override": ["called"]}
+
+    md = OverridingDict([("a", "1"), ("a", "2")])
+    proxy = any_multidict_proxy_class(md)
+
+    assert md.to_dict() == {"override": ["called"]}
+    assert proxy.to_dict() == {"a": ["1", "2"]}
+
+
 def test_to_dict_ci_proxy_case_insensitive_grouping(
     case_insensitive_multidict_class: type[CIMultiDict[str]],
     case_insensitive_multidict_proxy_class: type[CIMultiDictProxy[str]],
@@ -207,6 +224,45 @@ def test_to_dict_abc_default() -> None:
     assert m.getone("zz", "fallback") == "fallback"
     assert m.getall("a") == ["1", "3"]
     assert m.getall("zz", ["fallback"]) == ["fallback"]
+
+
+class _CaseInsensitivePairsMultiMapping(_PairsMultiMapping):
+    """A case-insensitive mapping that only supplies the ABC hook."""
+
+    def _to_dict_key(self, key: str) -> str:
+        return key.lower()
+
+    def getall(self, key: str, default: object = None) -> list[str]:
+        folded = key.lower()
+        values = [
+            value for pair_key, value in self._pairs if pair_key.lower() == folded
+        ]
+        if not values and isinstance(default, list):
+            return default
+        return values
+
+
+def test_to_dict_abc_default_case_insensitive() -> None:
+    """The ABC hook groups spellings the iteration does not normalise."""
+    m = _CaseInsensitivePairsMultiMapping([("A", "1"), ("a", "2"), ("B", "3")])
+
+    assert m.to_dict() == {"A": ["1", "2"], "B": ["3"]}
+    assert m.getall("zz") == []
+    assert m.getall("zz", ["fallback"]) == ["fallback"]
+
+
+def test_to_dict_abc_default_refuses_size_change() -> None:
+    """The default cannot see the version, but it can see a size change."""
+
+    class MutatingPairs(_PairsMultiMapping):
+        def __iter__(self) -> Iterator[str]:
+            yield from super().__iter__()
+            self._pairs.append(("late", "x"))
+
+    m = MutatingPairs([("a", "1")])
+
+    with pytest.raises(RuntimeError, match="changed during iteration"):
+        m.to_dict()
 
 
 @pytest.mark.c_extension

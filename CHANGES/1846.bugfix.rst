@@ -1,0 +1,4 @@
+Fixed the default ``MultiMapping.to_dict()`` implementation to group keys
+through an overridable hook and to reject a mapping that changes size during
+conversion, and made proxies use the built-in single-scan conversion
+-- by :user:`lyf-0116`.

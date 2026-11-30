@@ -1646,7 +1646,7 @@ class MultiDictProxy(_CSMixin, MultiMapping[_V]):
 
     def to_dict(self) -> dict[str, list[_V]]:
         """Return a dict with lists of all values for each key."""
-        return self._md.to_dict()
+        return MultiDict.to_dict(self._md)
 
     def copy(self) -> MultiDict[_V]:
         """Return a copy of itself."""
