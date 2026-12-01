@@ -1,0 +1,15 @@
+Fixed the view set operators when the other operand was a one-shot
+iterable such as a generator. The reflected keys difference first built a
+set from the operand and then iterated that same operand again; a
+generator or bare iterator was exhausted by the first pass, so
+``generator - keys()`` returned every element of the generator and
+reported headers already present as missing. The pure-Python and C
+implementations were changed to materialize the operand once and traverse
+the snapshot, and the keys and items intersections were refactored onto
+a shared skeleton parameterized by the result shape: one stored spelling
+per matching key for keys, every matching ``(key, value)`` pair for
+items. The C items reflected union received the same snapshot fix,
+which had duplicated the two case spellings of a matching pair for a
+generator operand.
+
+-- by :user:`lyf-0116`

@@ -659,6 +659,85 @@ class BaseMultiDictTest:
 
         assert {"key", "key3"} == d.keys() ^ ["key2", "key3"]
 
+    def test_view_set_ops_consume_one_shot_iterables_once(
+        self, cls: type[MultiDict[str]]
+    ) -> None:
+        """Set operators must work when the operand is a one-shot iterable.
+
+        The reflected difference used to materialize ``set(other)`` and
+        then iterate ``other`` a second time. A generator or a bare
+        iterator is its own iterator, so the second pass was empty and
+        ``generator - view`` returned every operand element. Lists did
+        not expose this because each ``iter(list)`` is a fresh iterator.
+        """
+        d = cls([("key", "one"), ("key2", "two")])
+        keys_arg: list[Any] = ["key", "other", 123]
+        items_arg: list[Any] = [("key", "one"), ("other", "three"), (123, "x")]
+
+        def generate(values: list[Any]) -> Iterator[Any]:
+            yield from values
+
+        def check_keys(make: Callable[[list[Any]], Iterable[Any]]) -> None:
+            arg = make(keys_arg)
+            assert d.keys() & arg == {"key"}
+            arg = make(keys_arg)
+            assert arg & d.keys() == {"key"}
+            arg = make(keys_arg)
+            assert d.keys() - arg == {"key2"}
+            arg = make(keys_arg)
+            assert arg - d.keys() == {"other", 123}
+            arg = make(keys_arg)
+            assert d.keys() | arg == {"key", "key2", "other", 123}
+            arg = make(keys_arg)
+            assert arg | d.keys() == {"key", "key2", "other", 123}
+            arg = make(keys_arg)
+            assert d.keys() ^ arg == {"key2", "other", 123}
+            arg = make(keys_arg)
+            assert arg ^ d.keys() == {"key2", "other", 123}
+            arg = make(keys_arg)
+            assert d.keys().isdisjoint(arg) is False
+            assert d.keys().isdisjoint(generate(["nope"])) is True
+
+        def check_items(make: Callable[[list[Any]], Iterable[Any]]) -> None:
+            arg = make(items_arg)
+            assert d.items() & arg == {("key", "one")}
+            arg = make(items_arg)
+            assert arg & d.items() == {("key", "one")}
+            arg = make(items_arg)
+            assert d.items() - arg == {("key2", "two")}
+            arg = make(items_arg)
+            assert arg - d.items() == {("other", "three"), (123, "x")}
+            arg = make(items_arg)
+            assert d.items() | arg == {
+                ("key", "one"),
+                ("key2", "two"),
+                ("other", "three"),
+                (123, "x"),
+            }
+            arg = make(items_arg)
+            assert arg | d.items() == {
+                ("key", "one"),
+                ("key2", "two"),
+                ("other", "three"),
+                (123, "x"),
+            }
+            arg = make(items_arg)
+            assert d.items() ^ arg == {
+                ("key2", "two"),
+                ("other", "three"),
+                (123, "x"),
+            }
+            arg = make(items_arg)
+            assert arg ^ d.items() == {
+                ("key2", "two"),
+                ("other", "three"),
+                (123, "x"),
+            }
+
+        for make in (list, iter, generate):
+            check_keys(make)
+            check_items(make)
+
     @pytest.mark.parametrize(
         ("key", "value", "expected"),
         (("key2", "v", True), ("key", "value1", False)),
@@ -1188,6 +1267,27 @@ class TestCIMultiDict(BaseMultiDictTest):
 
         assert arg ^ d.keys() == expected
 
+    def test_keys_case_insensitive_one_shot_operand(
+        self, cls: type[CIMultiDict[str]]
+    ) -> None:
+        d = cls([("KEY", "one"), ("KEY2", "two")])
+
+        def names() -> Iterator[str | int]:
+            yield "key"
+            yield "other"
+            yield 123
+
+        # The reflected direction keeps the operand's spelling for the
+        # elements it keeps; the forward direction keeps the stored one.
+        assert names() - d.keys() == {"other", 123}
+        assert d.keys() - names() == {"KEY2"}
+        assert names() & d.keys() == {"key"}
+        assert d.keys() & names() == {"KEY"}
+        assert names() ^ d.keys() == {"KEY2", "other", 123}
+        assert names() | d.keys() == {"key", "KEY2", "other", 123}
+        assert d.keys() | names() == {"KEY", "KEY2", "other", 123}
+        assert d.keys().isdisjoint(names()) is False
+
     @pytest.mark.parametrize(
         ("arg", "expected"),
         (
@@ -1370,6 +1470,31 @@ class TestCIMultiDict(BaseMultiDictTest):
         d = cls([("KEY", "one"), ("KEY2", "two")])
 
         assert [("key", "one"), ("other", "three")] ^ d.items() == {
+            ("KEY2", "two"),
+            ("other", "three"),
+        }
+
+    def test_items_case_insensitive_one_shot_operand(
+        self, cls: type[CIMultiDict[str]]
+    ) -> None:
+        d = cls([("KEY", "one"), ("KEY2", "two")])
+
+        def pairs() -> Iterator[tuple[str, str]]:
+            yield ("key", "one")
+            yield ("other", "three")
+
+        assert pairs() - d.items() == {("other", "three")}
+        assert d.items() - pairs() == {("KEY2", "two")}
+        assert pairs() & d.items() == {("key", "one")}
+        assert d.items() & pairs() == {("KEY", "one")}
+        assert pairs() ^ d.items() == {("KEY2", "two"), ("other", "three")}
+        assert pairs() | d.items() == {
+            ("key", "one"),
+            ("KEY2", "two"),
+            ("other", "three"),
+        }
+        assert d.items() | pairs() == {
+            ("KEY", "one"),
             ("KEY2", "two"),
             ("other", "three"),
         }
@@ -1597,6 +1722,45 @@ def test_items_isdisjoint_reentrant_equality(
 
     assert md.items().isdisjoint([("key", needle)]) is False
     assert needle.observed == ["first", "second"]
+
+
+def test_gateway_missing_headers_from_generator(
+    case_insensitive_multidict_class: type[CIMultiDict[str]],
+) -> None:
+    """The reported gateway path: required header names come from a
+    one-shot generator and ``required - request.keys()`` must name only
+    the headers the request did not carry.
+    """
+    request = case_insensitive_multidict_class(
+        [
+            ("Host", "gw.example"),
+            ("X-Request-Id", "abc-123"),
+            ("Authorization", "tok"),
+        ]
+    )
+    required = ("host", "x-request-id", "authorization", "x-trace-id")
+    defaults = {
+        "host": "default-host",
+        "x-request-id": "default-id",
+        "authorization": "default-auth",
+        "x-trace-id": "trace-default",
+    }
+
+    def required_headers() -> Iterator[str]:
+        yield from required
+
+    missing = required_headers() - request.keys()
+    assert missing == {"x-trace-id"}
+
+    effective = {
+        name: request.getone(name, defaults[name]) for name in required_headers()
+    }
+    assert effective == {
+        "host": "gw.example",
+        "x-request-id": "abc-123",
+        "authorization": "tok",
+        "x-trace-id": "trace-default",
+    }
 
 
 def test_create_multidict_from_existing_multidict_new_pairs() -> None:

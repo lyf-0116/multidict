@@ -566,19 +566,26 @@ _itemsview_unmatched(_Multidict_ViewObject* self, PyObject* other,
     PyObject* arg = NULL;
     PyObject* tmp_set = NULL;
     PyObject* ret = NULL;
+    PyObject* snapshot = NULL;
     int st;
 
+    /* Drain `other` into a snapshot first so the identity set and the
+       result set are both built from the same single consumption; a
+       one-shot iterator would otherwise be exhausted by the earlier
+       PySet_New(other) before the loop below walks it. */
+    snapshot = PySequence_List(other);
+    if (UNLIKELY(snapshot == NULL)) {
+        return _type_error_to_notimplemented();
+    }
     if (with_other) {
-        ret = PySet_New(other);
+        ret = PySet_New(snapshot);
         if (UNLIKELY(ret == NULL)) {
+            Py_DECREF(snapshot);
             return _type_error_to_notimplemented();
         }
     }
-    iter = PyObject_GetIter(other);
+    iter = PyObject_GetIter(snapshot);
     if (UNLIKELY(iter == NULL)) {
-        if (!with_other) {
-            return _type_error_to_notimplemented();
-        }
         goto fail;
     }
     if (!with_other) {
@@ -617,12 +624,14 @@ _itemsview_unmatched(_Multidict_ViewObject* self, PyObject* other,
         goto fail;
     }
     Py_DECREF(tmp_set);
+    Py_DECREF(snapshot);
     return ret;
 fail:
     Py_CLEAR(arg);
     Py_CLEAR(identity);
     Py_CLEAR(value);
     Py_CLEAR(iter);
+    Py_CLEAR(snapshot);
     Py_CLEAR(ret);
     Py_CLEAR(tmp_set);
     return NULL;
@@ -866,17 +875,26 @@ _keysview_filter(_Multidict_ViewObject* self, PyObject* other, bool reflected,
     PyObject* key = NULL;
     PyObject* own = NULL;
     PyObject* ret = NULL;
+    PyObject* snapshot = NULL;
     int st;
-    PyObject* iter = PyObject_GetIter(other);
-    if (UNLIKELY(iter == NULL)) {
+    PyObject* iter = NULL;
+    /* Materialize `other` once: a one-shot iterator is its own iterator,
+       so seeding the result set from `other` and then walking another
+       iterator over `other` would traverse an already exhausted stream. */
+    snapshot = PySequence_List(other);
+    if (UNLIKELY(snapshot == NULL)) {
         return _type_error_to_notimplemented();
     }
     if (subtract) {
-        ret = PySet_New(reflected ? other : (PyObject*)self);
+        ret = PySet_New(reflected ? snapshot : (PyObject*)self);
     } else {
         ret = PySet_New(NULL);
     }
     if (UNLIKELY(ret == NULL)) {
+        goto fail;
+    }
+    iter = PyObject_GetIter(snapshot);
+    if (UNLIKELY(iter == NULL)) {
         goto fail;
     }
     while ((st = PyIter_NextItem(iter, &key)) > 0) {
@@ -903,11 +921,13 @@ _keysview_filter(_Multidict_ViewObject* self, PyObject* other, bool reflected,
         goto fail;
     }
     Py_DECREF(iter);
+    Py_DECREF(snapshot);
     return ret;
 fail:
     Py_CLEAR(key);
     Py_CLEAR(own);
     Py_CLEAR(iter);
+    Py_CLEAR(snapshot);
     Py_CLEAR(ret);
     return NULL;
 }

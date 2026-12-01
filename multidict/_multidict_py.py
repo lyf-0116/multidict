@@ -232,6 +232,65 @@ class _ViewBase(Generic[_V]):
         return len(self._md)
 
 
+def _parse_pair(md: "MultiDict[_V]", arg: Any) -> tuple[int, str, str, _V] | None:
+    if not isinstance(arg, tuple) or len(arg) != 2:
+        return None
+    try:
+        identity = md._identity(arg[0])
+    except TypeError:
+        return None
+    return (hash(identity) & MAXSIZE, identity, arg[0], arg[1])
+
+
+def _and_view(
+    view: _ViewBase[_V],
+    other: Iterable[Any],
+    *,
+    all_pairs: bool,
+) -> set[Any] | None:
+    """Shared intersection skeleton for the keys and items views.
+
+    With ``all_pairs=False`` (the keys view) each matching identity
+    contributes its one stored spelling; with ``all_pairs=True`` (the
+    items view) every value-equal ``(key, value)`` pair is returned.
+    ``other`` is consumed exactly once through a single iterator. Returns
+    ``None`` when ``other`` is not iterable so the operator wrapper can
+    answer ``NotImplemented``.
+    """
+    ret: set[Any] = set()
+    try:
+        iterator = iter(other)
+    except TypeError:
+        return None
+    hash_table = view._md._keys
+    identity_for = view._md._identity
+    for arg in iterator:
+        value: Any = None
+        if all_pairs:
+            parsed = _parse_pair(view._md, arg)
+            if parsed is None:
+                continue
+            hash_, identity, _key, value = parsed
+        else:
+            if not isinstance(arg, str):
+                continue
+            identity = identity_for(arg)
+            hash_ = hash(identity) & MAXSIZE
+        matches = []
+        last = -1
+        for _slot, idx, entry in hash_table.iter_hash(hash_):
+            if idx > last and entry.identity == identity:
+                matches.append(entry)
+                last = idx
+        if all_pairs:
+            for entry in matches:
+                if entry.value == value:
+                    ret.add((entry.key, entry.value))
+        elif matches:
+            ret.add(matches[0].key)
+    return ret
+
+
 class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     @_locked_md
     def __contains__(self, item: object) -> bool:
@@ -301,26 +360,10 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
 
     @_locked_md_pair
     def __and__(self, other: Iterable[Any]) -> set[tuple[str, _V]]:  # type: ignore[misc]
-        ret = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        result = _and_view(self, other, all_pairs=True)
+        if result is None:
             return NotImplemented
-        for arg in it:
-            item = self._parse_item(arg)
-            if item is None:
-                continue
-            hash_, identity, key, value = item
-            matches = []
-            last = -1
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if idx > last and e.identity == identity:
-                    matches.append((e.key, e.value))
-                    last = idx
-            for e_key, e_value in matches:
-                if e_value == value:
-                    ret.add((e_key, e_value))
-        return ret
+        return result
 
     @_locked_md_pair
     def __rand__(self, other: Iterable[_T]) -> set[_T]:
@@ -526,21 +569,10 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
 
     @_locked_md_pair
     def __and__(self, other: Iterable[object]) -> set[str]:
-        ret = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        result = _and_view(self, other, all_pairs=False)
+        if result is None:
             return NotImplemented
-        for key in it:
-            if not isinstance(key, str):
-                continue
-            identity = self._md._identity(key)
-            hash_ = hash(identity) & MAXSIZE
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if e.identity == identity:  # pragma: no branch
-                    ret.add(e.key)
-                    break
-        return ret
+        return result
 
     @_locked_md_pair
     def __rand__(self, other: Iterable[_T]) -> set[_T]:
@@ -611,10 +643,11 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @_locked_md_pair
     def __rsub__(self, other: Iterable[_T]) -> set[_T]:
         try:
-            ret: set[_T] = set(other)
+            keys = list(other)
+            ret: set[_T] = set(keys)
         except TypeError:
             return NotImplemented
-        for key in other:
+        for key in keys:
             if not isinstance(key, str):
                 continue
             if key in self._md:
